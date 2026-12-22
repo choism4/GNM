@@ -282,6 +282,7 @@ class HeadAnatomy:
         'eyes': close(self._faces(eyes)),
     }
     self._exterior_skin = skin[~in_mouth]
+    self._socket_loops = surface_closing.boundary_loops(skin[in_socket])
     self._mouth_loop = surface_closing.boundary_loops(skin[in_mouth])[0]
     self.tongue_loop, self._upper_loop, self._lower_loop = (
         surface_closing.boundary_loops(self._faces(self.group(name)))[0]
@@ -409,7 +410,8 @@ class HeadAnatomy:
 
     points = self._named_points(vertices)
     return _Resting(vertices, grid, field(depth), field(depth - bone),
-                    field(vault), points, self._build_mandible(vertices, points))
+                    field(vault), points,
+                    self._build_mandible(vertices, points))
 
   def _named_points(self, vertices: np.ndarray) -> dict[str, np.ndarray]:
     """Named positions; paired ones are stored for both sides."""
@@ -477,7 +479,8 @@ class HeadAnatomy:
       premolar_low = low(premolar, low_y + 1 * _MM)
       molar_low = low(molar, 0.7 * low_y + 0.3 * angle[1])
       front_ramus = np.array([
-          0.4 * molar[0] + 0.6 * angle[0], molar[1] - 2 * _MM, angle[2] + 0.027])
+          0.4 * molar[0] + 0.6 * angle[0], molar[1] - 2 * _MM,
+          angle[2] + 0.027])
       front_low = np.array([
           front_ramus[0], 0.35 * low_y + 0.65 * angle[1], front_ramus[2]])
       curve_mid = np.array([
@@ -648,7 +651,8 @@ class HeadAnatomy:
     behind = ((points > lower) & (points < upper)).all(axis=1)
     # Below the tongue the zone reaches forward to the front of its base.
     loop = rest[self.tongue_loop]
-    under = ((points[:, 1] > lower[1]) & (points[:, 1] < loop[:, 1].max() + 1e-3)
+    under = ((points[:, 1] > lower[1])
+             & (points[:, 1] < loop[:, 1].max() + 1e-3)
              & (points[:, 0] > lower[0]) & (points[:, 0] < upper[0])
              & (points[:, 2] > front) & (points[:, 2] < loop[:, 2].max()))
     return behind | under
@@ -700,7 +704,13 @@ class HeadAnatomy:
     outline = self._winding('skin', rest, grid) > 0
     sockets = self._winding('eye_sockets', rest, grid) > 0
     mouth = (self._winding('mouth_cavity', rest, grid) > 0) & ~outline
-    mouth |= self._behind_lips(rest, grid)
+    lips = self.group('upper_lip') | self.group('lower_lip')
+    mouth |= self._covered_pocket(
+        rest, self._mouth_loop, rest[lips, 2].max(),
+        ('skin', 'upper_teeth', 'lower_teeth'), grid) & ~outline
+    for loop in self._socket_loops:
+      sockets |= self._covered_pocket(
+          rest, loop, rest[loop, 2].max() + 4e-3, ('skin', 'eyes'), grid)
     upper_winding = self._winding('upper_teeth', rest, grid)
     lower_winding = self._winding('lower_teeth', rest, grid)
     upper, lower = upper_winding > 0, lower_winding > 0
@@ -709,7 +719,7 @@ class HeadAnatomy:
     index = np.flatnonzero(
         outline | sockets | mouth | upper | lower | tongue | eyes)
     labels = np.zeros(int(np.prod(grid.shape)), np.uint8)
-    if not len(index):
+    if index.size == 0:
       return labels.reshape(grid.shape)
     points = grid.points(index)
 
@@ -791,7 +801,7 @@ class HeadAnatomy:
     """Splits a closed teeth-and-gums part into teeth, gum and jaw bone."""
     p = self.params
     index = np.flatnonzero(mask)
-    if not len(index):
+    if index.size == 0:
       return
     faces = self._faces(self.group(name))
     samples, owner, _ = voxel_grid.sample_surface(vertices, faces, 0.4e-3)
@@ -803,7 +813,8 @@ class HeadAnatomy:
     to_tooth, _ = voxel_grid.nearest(
         samples[is_tooth], points[index], p.alveolar_reach_mm * _MM)
     gum |= ~np.isfinite(to_tooth) & (bone_label == Label.MANDIBLE)
-    label = np.where(tooth, Label.TEETH, np.where(gum, Label.MUSCLE, bone_label))
+    label = np.where(
+        tooth, Label.TEETH, np.where(gum, Label.MUSCLE, bone_label))
     keep = tooth | ~is_skin[index]
     result[index[keep]] = label[keep]
 
@@ -824,24 +835,31 @@ class HeadAnatomy:
           depth > p.mandible_min_depth_mm * _MM)
     return result
 
-  def _behind_lips(self, vertices, grid) -> np.ndarray:
-    """Air in front of the mouth cap that still has a lip in front of it.
+  def _covered_pocket(self, vertices, loop, front_m, covers, grid):
+    """Voxels outside the skin that still have tissue in front of them.
 
-    The cap spans the inner rim of the lips. With closed lips, a small pocket
-    lies between the cap and the line where the lips touch.
+    The caps of the mouth and the eye sockets span the inner rim of the lips and
+    lids. Small pockets can remain between a cap and the line where the lips
+    touch each other or the lids touch the eye.
 
     Args:
       vertices: Posed vertices.
+      loop: Rim of the opening; the search is limited to its bounding box.
+      front_m: Front end of the search.
+      covers: Names of the surfaces that count as tissue.
       grid: Block to evaluate.
+
+    Returns:
+      Mask with the shape of `grid`.
     """
     result = np.zeros(grid.shape, bool)
-    loop = vertices[self._mouth_loop]
-    lips = vertices[self.group('upper_lip') | self.group('lower_lip')]
-    lower, upper = loop.min(axis=0) - 1e-3, loop.max(axis=0) + 1e-3
-    upper[2] = lips[:, 2].max() + 2e-3
+    lower = vertices[loop].min(axis=0) - 1e-3
+    upper = vertices[loop].max(axis=0) + 1e-3
+    upper[2] = front_m + 2e-3
     box = voxel_grid.VoxelGrid.covering(lower, upper, grid.spacing_m)
     # The box does not depend on the block, so crops agree with the full grid.
-    tissue = self._winding('skin', vertices, box) > 0
+    tissue = np.any(
+        [self._winding(name, vertices, box) > 0 for name in covers], axis=0)
     covered = np.logical_or.accumulate(tissue[..., ::-1], axis=2)[..., ::-1]
     pocket = covered & ~tissue
     shift = np.array(box.start) - grid.start

@@ -47,6 +47,11 @@ VOLUME_RANGES_CM3 = types.MappingProxyType({
 })
 
 
+# Pharynx between palate and chin; compare with `pharynx_volume_cm3`.
+PHARYNX_RANGE_CM3 = (
+    2.2, 21.5, 'Controls, Celikoglu et al., Angle Orthod 84(5):782-787, 2014')
+
+
 def surface_report(
     anatomy: head_anatomy.HeadAnatomy, vertices: np.ndarray
 ) -> dict[str, tuple[bool, float]]:

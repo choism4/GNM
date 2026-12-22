@@ -25,8 +25,9 @@ Sources:
     doi:10.1007/s00414-023-03087-x. Table 3, total weighted means.
   [CH15] Chopra et al., "A comprehensive examination of topographic thickness
     of skin in the human face", Aesthet Surg J 35(8):1007-1013, 2015.
-  [CV22] "Morphometric Measurement of Cranial Vault Thickness: A Tertiary
-    Hospital Based Study", 2022, PMC8827567.
+  [TH19] Thulung et al., "Morphometric Measurement of Cranial Vault Thickness: A
+    Tertiary Hospital Based Study", JNMA 57(215):29-32, 2019.
+    doi:10.31729/jnma.3949.
   [EC26] Cao et al., "HRCT-Based Three-Dimensional Morphometric Analysis of the
     External Auditory Canal", J Otol 21(4):222-230, 2026.
     doi:10.26599/JOTO.2026.9540077.
@@ -71,15 +72,15 @@ class AnatomyParams:
     fat_fraction: Share of the skin-to-bone depth given to fat. ASSUMPTION.
     fat_min_mm: Lower limit of the subcutaneous fat. ASSUMPTION.
     fat_max_mm: Upper limit of the subcutaneous fat. ASSUMPTION.
-    skull_frontal_mm: Frontal vault thickness [CV22].
-    skull_parietal_mm: Parietal vault thickness [CV22].
-    skull_temporal_mm: Temporal vault thickness [CV22].
-    skull_occipital_mm: Occipital vault thickness [CV22].
+    skull_frontal_mm: Frontal vault thickness [TH19].
+    skull_parietal_mm: Parietal vault thickness [TH19].
+    skull_temporal_mm: Temporal vault thickness [TH19].
+    skull_occipital_mm: Occipital vault thickness [TH19].
     skull_base_mm: Thin parts of the skull base. ASSUMPTION.
     petrous_mm: Skull base height around the ear canals. ASSUMPTION.
     gum_mm: Gum thickness over the alveolar bone. ASSUMPTION.
-    alveolar_reach_mm: Largest distance of mandibular alveolar bone from a crown.
-      ASSUMPTION.
+    alveolar_reach_mm: Largest distance of the mandibular alveolar bone from a
+      crown. ASSUMPTION.
     tooth_depth_mm: Depth of tooth below the crown surface. ASSUMPTION.
     mandible_body_half_mm: Half thickness of the mandible body. ASSUMPTION.
     mandible_ramus_half_mm: Half thickness of the ramus. ASSUMPTION.

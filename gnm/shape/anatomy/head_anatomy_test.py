@@ -175,7 +175,7 @@ class ControlledPairsTest(parameterized.TestCase):
         _anatomy(), _anatomy().instance(),
         _anatomy().instance(None, expression))
     self.assertLess(report['inner']['lower_teeth']['max_mm'], 0.02)
-    self.assertGreater(report['outer_skin']['lips']['max_mm'], 1)
+    self.assertGreater(report['outer_skin']['lips']['max_mm'], 1.4)
 
   @parameterized.parameters(*_TONGUE_PAIRS)
   def test_tongue_only_changes_nothing_else(self, name):

@@ -184,11 +184,11 @@ def nearest_within(
   """
   distance = np.full(len(points), np.inf)
   index = np.zeros(len(points), np.int64)
-  if not len(points):
+  if points.size == 0:
     return distance, index
   lower, upper = points.min(axis=0) - limit_m, points.max(axis=0) + limit_m
   used = np.flatnonzero(((samples >= lower) & (samples <= upper)).all(axis=1))
-  if not len(used):
+  if used.size == 0:
     return distance, index
   cell = limit_m / 3
   shape = tuple(np.floor((upper - lower) / cell).astype(int) + 1)

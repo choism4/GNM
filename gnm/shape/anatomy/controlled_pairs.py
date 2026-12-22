@@ -46,7 +46,8 @@ class PairSpec:
   Attributes:
     moves: Which part moves: 'jaw', 'lips' or 'tongue'.
     amount_mm: Requested displacement of the driven vertices.
-    direction: Unit direction for the tongue; lip motion name for the lips.
+    direction: Unit direction for the tongue; lip motion name for the lips. For
+      'part' the amount is the widening of the lip gap in the middle.
   """
 
   moves: str
@@ -220,7 +221,12 @@ def solve_expression(
     raise ValueError(f'Unknown moving part: {spec.moves}')
   result = np.zeros(gnm.expression_dim)
   selected = basis[component][:, vertices].reshape(component.sum(), -1)
-  result[component] = _solve(selected, target.reshape(-1), sigma.reshape(-1))
+  target = target.reshape(-1)
+  solution = _solve(selected, target, sigma.reshape(-1))
+  # The prior holds the motion back. Rescaling restores the requested amount
+  # along the target; the jaw stays still in proportion.
+  solution *= (target @ target) / (solution @ selected @ target)
+  result[component] = solution
   return result
 
 
@@ -289,7 +295,8 @@ def displacement_report(
   rotation = moved.jaw.rotation @ base.jaw.rotation.T
   cosine = np.clip((np.trace(rotation) - 1) / 2, -1, 1)
   joints = base.resting.points['condyles']
-  condyle = 1e3 * (moved.jaw.apply(joints) - base.jaw.apply(joints)).mean(axis=0)
+  condyle = moved.jaw.apply(joints) - base.jaw.apply(joints)
+  condyle = 1e3 * condyle.mean(axis=0)
   jaw = {'rotation_deg': float(np.degrees(np.arccos(cosine))),
          'condyle_vector_mm': condyle.tolist(),
          'rigid_residual_max_mm': moved.jaw.max_residual_m * 1e3}
