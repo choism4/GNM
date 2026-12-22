@@ -61,7 +61,8 @@ def save_volume(path: str, volume: head_anatomy.LabelVolume) -> None:
 
   Keys: `labels` uint8 [nx, ny, nz]; `origin_m`, the centre of voxel [0, 0, 0]
   in GNM coordinates; `spacing_m`, a scalar; `label_names`, indexed by label;
-  `params_json`; `identity`; and `expression`.
+  `params_json`; and the pose as `identity`, `expression`, `joint_rotations` and
+  `pharynx_closure`.
 
   Args:
     path: File to write.
@@ -75,7 +76,9 @@ def save_volume(path: str, volume: head_anatomy.LabelVolume) -> None:
       label_names=np.array(anatomy_params.LABEL_NAMES),
       params_json=np.array(json.dumps(dataclasses.asdict(volume.params))),
       identity=np.array(volume.metadata['identity']),
-      expression=np.array(volume.metadata['expression']))
+      expression=np.array(volume.metadata['expression']),
+      joint_rotations=np.array(volume.metadata['joint_rotations']),
+      pharynx_closure=np.float64(volume.metadata['pharynx_closure']))
 
 
 def _main(argv: Sequence[str]) -> None:

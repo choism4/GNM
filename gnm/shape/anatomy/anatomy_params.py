@@ -92,6 +92,10 @@ class AnatomyParams:
     pharynx_half_depth_mm: Front-back half axis of the pharynx. ASSUMPTION.
     trachea_radius_mm: Radius at the lower end of the neck. ASSUMPTION.
     pharynx_tongue_gap_mm: Gap from resting tongue to pharynx. ASSUMPTION.
+    vestibule_gap_mm: Air left between cheeks and side teeth. ASSUMPTION.
+    vestibule_start_mm: Distance behind the front teeth from which the cheeks
+      touch the teeth. ASSUMPTION.
+    fill_buccal_vestibule: Whether the cheeks touch the side teeth. ASSUMPTION.
     palate_mm: Soft tissue between oral cavity and bony palate. ASSUMPTION.
     orbit_radius_mm: Orbit radius at the eye centre. ASSUMPTION.
     orbit_depth_mm: Depth of the orbit behind the eye centre. ASSUMPTION.
@@ -124,6 +128,9 @@ class AnatomyParams:
   pharynx_half_depth_mm: float = 6.0
   trachea_radius_mm: float = 8.0
   pharynx_tongue_gap_mm: float = 2.0
+  vestibule_gap_mm: float = 1.0
+  vestibule_start_mm: float = 16.0
+  fill_buccal_vestibule: bool = True
   palate_mm: float = 3.0
   orbit_radius_mm: float = 18.0
   orbit_depth_mm: float = 38.0

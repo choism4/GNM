@@ -62,6 +62,11 @@ class RigidTransform:
   def apply_inverse(self, points: np.ndarray) -> np.ndarray:
     return (points - self.translation) @ self.rotation
 
+  def after(self, first: 'RigidTransform') -> 'RigidTransform':
+    """The motion that applies `first` and then this one."""
+    return RigidTransform(self.rotation @ first.rotation,
+                          self.apply(first.translation))
+
 
 def fit_rigid(source: np.ndarray, target: np.ndarray) -> RigidTransform:
   """Least-squares rotation and translation from `source` to `target`."""
@@ -140,7 +145,7 @@ def _lattice_distance(
   shallow = rough < _EXACT_DEPTH_M
   distance = np.full(rough.size, _OUTSIDE_LIMIT_M)
   near = np.zeros(rough.size, np.int64)
-  distance[shallow], near[shallow] = voxel_grid.nearest(
+  distance[shallow], near[shallow] = voxel_grid.nearest_within(
       samples, points[shallow], _EXACT_DEPTH_M + 2 * grid.spacing_m)
   distance = np.where(np.isfinite(distance), distance, _OUTSIDE_LIMIT_M)
   source = np.ravel_multi_index(
@@ -189,18 +194,33 @@ class HeadInstance:
   Attributes:
     vertices: Posed GNM vertices.
     vertices_without_tongue: The same pose with the tongue at rest.
+    upright: `vertices_without_tongue` before any joint rotation.
     resting: Identity-dependent anatomy.
-    jaw: Motion of the lower teeth, and so of the mandible.
+    jaw: Motion of the lower teeth, and so of the mandible, in the upright head.
+    skull: Motion of the skull caused by the joint rotations.
+    neck: Motion of the lower neck caused by the joint rotations.
+    pharynx_closure: How far the throat is narrowed, from 0 (open) to 1.
     identity: Identity parameters.
     expression: Expression parameters.
+    joint_rotations: Axis-angle joint rotations [J, 3] in radians.
   """
 
   vertices: np.ndarray
   vertices_without_tongue: np.ndarray
+  upright: np.ndarray
   resting: _Resting
   jaw: RigidTransform
+  skull: RigidTransform
+  neck: RigidTransform
+  pharynx_closure: float
   identity: np.ndarray
   expression: np.ndarray
+  joint_rotations: np.ndarray
+
+  @property
+  def mandible(self) -> RigidTransform:
+    """Motion of the mandible in the world."""
+    return self.skull.after(self.jaw)
 
 
 class HeadAnatomy:
@@ -226,6 +246,9 @@ class HeadAnatomy:
     if 'mouth_sock' not in names or 'tongue' not in names:
       raise ValueError('The anatomy add-on needs a GNM Head v4 model.')
     self._groups = dict(zip(names, weights > 0.5))
+    joints = [str(name) for name in gnm.joint_names]
+    self._neck_only = (
+        np.asarray(gnm.skinning_weights)[joints.index('neck')] > 0.999)
     self._tongue_components = np.array([
         str(name).startswith('tongue') for name in gnm.expression_names])
     self._build_surfaces()
@@ -259,7 +282,8 @@ class HeadAnatomy:
         'eyes': close(self._faces(eyes)),
     }
     self._exterior_skin = skin[~in_mouth]
-    self._tongue_loop, self._upper_loop, self._lower_loop = (
+    self._mouth_loop = surface_closing.boundary_loops(skin[in_mouth])[0]
+    self.tongue_loop, self._upper_loop, self._lower_loop = (
         surface_closing.boundary_loops(self._faces(self.group(name)))[0]
         for name in ('tongue', 'upper_teeth_and_gums', 'lower_teeth_and_gums'))
 
@@ -302,13 +326,13 @@ class HeadAnatomy:
     eyelid = (np.hypot(x - eye[0], y - eye[1]) < 0.014) & (z > eye[2])
     scalp = (y > 0.345) | ((z < 0.0) & (y > 0.26))
     skin_mm = np.where(scalp, p.scalp_skin_mm, p.skin_mm)
-    self._skin_map = _MM * np.where(eyelid, p.eyelid_skin_mm, skin_mm)
+    self.skin_thickness_m = _MM * np.where(eyelid, p.eyelid_skin_mm, skin_mm)
     fat = np.clip(p.fat_fraction * self._depth_map, p.fat_min_mm * _MM,
                   p.fat_max_mm * _MM)
     nose_tip = self.group('skin') & (
         (self.group('nose_region') & (y < 0.283))
         | ((x < 0.021) & (y > 0.252) & (y < 0.283) & (z > 0.118)))
-    self._fat_map = np.where(ears | lips | eyelid | nose_tip, 0.0, fat)
+    self.fat_thickness_m = np.where(ears | lips | eyelid | nose_tip, 0.0, fat)
 
     # Bone does not follow the ears, lips, eyelids and nose tip. They are
     # replaced by the smooth membrane that spans their outline.
@@ -345,14 +369,15 @@ class HeadAnatomy:
     parameters = np.frombuffer(identity, np.float64)
     return self._build_resting(self._pose(parameters, None))
 
-  def _pose(self, identity, expression) -> np.ndarray:
+  def _pose(self, identity, expression, rotations=None) -> np.ndarray:
     gnm = self.gnm
     if expression is None:
       expression = np.zeros(gnm.expression_dim)
     return np.asarray(
         gnm(np.asarray(identity, np.float32),
             np.asarray(expression, np.float32),
-            np.zeros((gnm.num_joints, 3), np.float32),
+            np.zeros((gnm.num_joints, 3), np.float32)
+            if rotations is None else np.asarray(rotations, np.float32),
             np.zeros(3, np.float32)), np.float64)
 
   def _build_resting(self, vertices: np.ndarray) -> _Resting:
@@ -400,6 +425,9 @@ class HeadAnatomy:
           ear - 2 * inward * [1, 0, 0],
           ear + inward * [8, 1, -1],
           ear + inward * [p.ear_canal_length_mm - 0.5, -1.5, 3]])
+    points['condyles'] = np.stack([
+        points[f'ear{suffix}'] + np.array([-sign * 17, 1, 15]) * _MM
+        for sign, suffix in ((1, ''), (-1, '_right'))])
     points['ear_mean'] = (points['ear'] + points['ear_right']) / 2
     points['eye_mean'] = (points['left_eye'] + points['right_eye']) / 2
     tongue = vertices[self.group('tongue')]
@@ -436,7 +464,7 @@ class HeadAnatomy:
 
       premolar, molar = arch(front - 0.018), arch(front - 0.042)
       angle = gonion + np.array([-sign * 14, 4, 4]) * _MM
-      condyle = ear + np.array([-sign * 17, 1, 15]) * _MM
+      condyle = points['condyles'][0 if sign == 1 else 1]
       coronoid = ear + np.array([-sign * 18, -3, 40]) * _MM
       notch = ear + np.array([-sign * 17, -13, 27]) * _MM
       middle_top = np.array([centre_x, premolar[1] + 2 * _MM, chin_z])
@@ -482,32 +510,52 @@ class HeadAnatomy:
       self,
       identity: np.ndarray | None = None,
       expression: np.ndarray | None = None,
+      joint_rotations: np.ndarray | None = None,
+      pharynx_closure: float = 0.0,
   ) -> HeadInstance:
     """Poses the model.
 
     Args:
       identity: Identity parameters; zero if omitted.
       expression: Expression parameters; zero if omitted.
+      joint_rotations: Axis-angle rotations [J, 3] in radians; zero if omitted.
+        The skull and everything in it turn rigidly with the head joint. This
+        is an approximation: the neck has no spine.
+      pharynx_closure: Narrows the throat, from 0 (open) to 1 (nearly closed).
 
     Returns:
-      The posed head. Joint rotations are not supported.
+      The posed head.
     """
-    identity = np.zeros(self.gnm.identity_dim) if identity is None else (
+    gnm = self.gnm
+    identity = np.zeros(gnm.identity_dim) if identity is None else (
         np.asarray(identity, np.float64))
-    expression = np.zeros(self.gnm.expression_dim) if expression is None else (
+    expression = np.zeros(gnm.expression_dim) if expression is None else (
         np.asarray(expression, np.float64))
+    if not 0 <= pharynx_closure <= 1:
+      raise ValueError('`pharynx_closure` must be between 0 and 1.')
     resting = self._resting_from_bytes(identity.tobytes())
     still = np.where(self._tongue_components, 0.0, expression)
-    vertices = self._pose(identity, expression)
-    still_vertices = self._pose(identity, still)
+    upright = self._pose(identity, still)
+    lower = self.group('lower_teeth_and_gums')
+    jaw = fit_rigid(resting.vertices[lower], upright[lower])
+    if joint_rotations is None or not np.any(joint_rotations):
+      joint_rotations = np.zeros((gnm.num_joints, 3))
+      still_vertices = upright
+      skull = neck = RigidTransform(np.eye(3), np.zeros(3))
+    else:
+      joint_rotations = np.asarray(joint_rotations, np.float64)
+      still_vertices = self._pose(identity, still, joint_rotations)
+      skull, neck = (
+          fit_rigid(upright[mask], still_vertices[mask])
+          for mask in (self.group('upper_teeth_and_gums'), self._neck_only))
+    vertices = self._pose(identity, expression, joint_rotations)
     # Only tongue vertices depend on the tongue components. Reusing the others
     # rules out differences from rounding.
     tongue = self.group('tongue')
     vertices[~tongue] = still_vertices[~tongue]
-    lower = self.group('lower_teeth_and_gums')
-    jaw = fit_rigid(resting.vertices[lower], still_vertices[lower])
-    return HeadInstance(vertices, still_vertices, resting, jaw, identity,
-                        expression)
+    return HeadInstance(
+        vertices, still_vertices, upright, resting, jaw, skull, neck,
+        float(pharynx_closure), identity, expression, joint_rotations)
 
   def default_grid(
       self, *instances: HeadInstance, spacing_m: float = 1e-3
@@ -559,7 +607,9 @@ class HeadAnatomy:
     return LabelVolume(
         np.concatenate(blocks), grid, self.params,
         {'identity': head.identity.tolist(),
-         'expression': head.expression.tolist()})
+         'expression': head.expression.tolist(),
+         'joint_rotations': head.joint_rotations.tolist(),
+         'pharynx_closure': head.pharynx_closure})
 
   def _skin_samples(self, head: HeadInstance):
     """Samples of the posed skin with their skin and fat thickness."""
@@ -567,8 +617,8 @@ class HeadAnatomy:
     samples, owner, weight = voxel_grid.sample_surface(
         head.vertices, skin, _SURFACE_SAMPLE_M)
     corners = skin[owner]
-    return (samples, (self._skin_map[corners] * weight).sum(axis=1),
-            (self._fat_map[corners] * weight).sum(axis=1))
+    return (samples, (self.skin_thickness_m[corners] * weight).sum(axis=1),
+            (self.fat_thickness_m[corners] * weight).sum(axis=1))
 
   def _winding(self, name, vertices, grid) -> np.ndarray:
     surface = self.surfaces[name]
@@ -587,7 +637,8 @@ class HeadAnatomy:
       head: Posed head.
       points: World positions.
     """
-    rest = head.vertices_without_tongue
+    points = head.skull.apply_inverse(points)
+    rest = head.upright
     tongue = rest[self.group('tongue')]
     low, high = tongue.min(axis=0), tongue.max(axis=0)
     sock = rest[self.group('mouth_sock')]
@@ -596,7 +647,7 @@ class HeadAnatomy:
     upper = np.array([high[0] + 4e-3, high[1] + 4e-3, sock[:, 2].min() + 0.012])
     behind = ((points > lower) & (points < upper)).all(axis=1)
     # Below the tongue the zone reaches forward to the front of its base.
-    loop = rest[self._tongue_loop]
+    loop = rest[self.tongue_loop]
     under = ((points[:, 1] > lower[1]) & (points[:, 1] < loop[:, 1].max() + 1e-3)
              & (points[:, 0] > lower[0]) & (points[:, 0] < upper[0])
              & (points[:, 2] > front) & (points[:, 2] < loop[:, 2].max()))
@@ -645,9 +696,11 @@ class HeadAnatomy:
     """
     p = self.params
     rest = head.vertices_without_tongue
+    upright = head.upright
     outline = self._winding('skin', rest, grid) > 0
     sockets = self._winding('eye_sockets', rest, grid) > 0
     mouth = (self._winding('mouth_cavity', rest, grid) > 0) & ~outline
+    mouth |= self._behind_lips(rest, grid)
     upper_winding = self._winding('upper_teeth', rest, grid)
     lower_winding = self._winding('lower_teeth', rest, grid)
     upper, lower = upper_winding > 0, lower_winding > 0
@@ -670,32 +723,32 @@ class HeadAnatomy:
 
     samples, skin_m, fat_m = skin_samples
     limit = float((skin_m + fat_m).max()) + _MM
-    # Skip the search for voxels that are clearly deeper than the fat.
-    depth_estimate = voxel_grid.interpolate(
-        head.resting.depth, head.resting.grid, points)
-    shift = np.abs(rest - head.resting.vertices).max() * np.sqrt(3)
-    search = np.flatnonzero(
-        tissue & (depth_estimate < limit + shift + 4e-3)
-        | tissue & self._near_soft_feature(head, points))
-    distance, near = voxel_grid.nearest(samples, points[search], limit)
+    search = np.flatnonzero(tissue)
+    distance, near = voxel_grid.nearest_within(samples, points[search], limit)
     is_skin = np.zeros(len(index), bool)
     is_fat = np.zeros(len(index), bool)
     is_skin[search] = distance < skin_m[near]
     is_fat[search] = distance < skin_m[near] + fat_m[near]
     result[is_fat] = Label.FAT
 
-    bone = self._bone_masks(head.resting, points)
+    # The skull and all it carries are described in the upright head.
+    local = head.skull.apply_inverse(points)
+    bone = self._bone_masks(head.resting, local)
     result[bone['orbit'] & tissue] = Label.FAT
     result[bone['brain'] & tissue] = Label.BRAIN
 
     oral = pick(mouth)
-    in_isthmus = self._isthmus(head, points) & tissue
+    in_isthmus = self._isthmus(head, local) & tissue
     result[oral | in_isthmus] = Label.ORAL_AIR
     zone = self.tongue_root_zone(head, points)
-    sock_y = rest[self.group('mouth_sock'), 1]
-    root = voxel_grid.winding_number(
-        *self._column(rest[self._tongue_loop], sock_y.min() - 2e-3, 1e-3),
-        grid) > 0
+    sock_y = upright[self.group('mouth_sock'), 1]
+
+    def column(loop, *args):
+      vertices, triangles = self._column(upright[loop], *args)
+      return voxel_grid.winding_number(
+          head.skull.apply(vertices), triangles, grid)
+
+    root = column(self.tongue_loop, sock_y.min() - 2e-3, 1e-3) > 0
     result[pick(root) & oral] = Label.MUSCLE
     outside = ~tissue & ~pick(sockets)
     result[pick(tongue) & (oral | in_isthmus | zone | outside)] = Label.TONGUE
@@ -705,17 +758,19 @@ class HeadAnatomy:
     for loop, winding, plane, label in (
         (self._upper_loop, upper_winding, sock_y.max() + 2e-3, Label.SKULL),
         (self._lower_loop, lower_winding, sock_y.min() - 2e-3, Label.MUSCLE)):
-      winding = winding + voxel_grid.winding_number(
-          *self._column(rest[loop], plane), grid)
-      result[pick(winding > 0) & oral] = label
+      result[pick(winding + column(loop, plane) > 0) & oral] = label
 
-    result[bone['pharynx'] & tissue & ~oral] = Label.PHARYNGEAL_AIR
+    if p.fill_buccal_vestibule:
+      result[oral & self._buccal_vestibule(head, local)] = Label.MUSCLE
+
+    pharynx = voxel_grid.winding_number(*self.pharynx_tube(head), grid) > 0
+    result[pick(pharynx) & tissue & ~oral] = Label.PHARYNGEAL_AIR
     if p.include_nasal_air:
       result[bone['nasal'] & tissue & ~oral] = Label.NASAL_AIR
     solid = tissue | oral
-    mandible = self._mandible_mask(head, points)
+    mandible = self._mandible_mask(head, local)
     result[mandible & solid] = Label.MANDIBLE
-    result[bone['skull'] & tissue] = Label.SKULL
+    result[bone['skull'] & solid] = Label.SKULL
     result[is_skin & tissue] = Label.SKIN
     result[pick(eyes)] = Label.EYE
     for name, mask, bone_label in (
@@ -725,33 +780,11 @@ class HeadAnatomy:
                         result)
     for side in ('left', 'right'):
       canal, _ = _polyline_distance(
-          points, head.resting.points[f'{side}_canal'])
+          local, head.resting.points[f'{side}_canal'])
       result[(canal < p.ear_canal_radius_mm * _MM) & tissue] = (
           Label.EAR_CANAL_AIR)
     labels[index] = result
     return labels.reshape(grid.shape)
-
-  def _near_soft_feature(self, head, points) -> np.ndarray:
-    """Voxels near the ears, nose, lips or eyelids.
-
-    The smoothed skin does not follow these features, so its depth cannot be
-    used there to skip the search for the real skin.
-
-    Args:
-      head: Posed head.
-      points: World positions.
-    """
-    vertices = head.vertices_without_tongue
-    result = np.zeros(len(points), bool)
-    for name in ('ears', 'nose_region', 'upper_lip', 'lower_lip',
-                 'left_orbital_region', 'right_orbital_region'):
-      for sign in (1, -1):
-        mask = self.group(name) & (self.template[:, 0] * sign >= 0)
-        if mask.any():
-          box = vertices[mask]
-          result |= ((points > box.min(axis=0) - 8e-3)
-                     & (points < box.max(axis=0) + 8e-3)).all(axis=1)
-    return result
 
   def _label_teeth(self, name, vertices, points, mask, is_skin, bone_label,
                    result) -> None:
@@ -791,6 +824,58 @@ class HeadAnatomy:
           depth > p.mandible_min_depth_mm * _MM)
     return result
 
+  def _behind_lips(self, vertices, grid) -> np.ndarray:
+    """Air in front of the mouth cap that still has a lip in front of it.
+
+    The cap spans the inner rim of the lips. With closed lips, a small pocket
+    lies between the cap and the line where the lips touch.
+
+    Args:
+      vertices: Posed vertices.
+      grid: Block to evaluate.
+    """
+    result = np.zeros(grid.shape, bool)
+    loop = vertices[self._mouth_loop]
+    lips = vertices[self.group('upper_lip') | self.group('lower_lip')]
+    lower, upper = loop.min(axis=0) - 1e-3, loop.max(axis=0) + 1e-3
+    upper[2] = lips[:, 2].max() + 2e-3
+    box = voxel_grid.VoxelGrid.covering(lower, upper, grid.spacing_m)
+    # The box does not depend on the block, so crops agree with the full grid.
+    tissue = self._winding('skin', vertices, box) > 0
+    covered = np.logical_or.accumulate(tissue[..., ::-1], axis=2)[..., ::-1]
+    pocket = covered & ~tissue
+    shift = np.array(box.start) - grid.start
+    first = np.maximum(shift, 0)
+    last = np.minimum(shift + box.shape, grid.shape)
+    if (last > first).all():
+      result[tuple(slice(a, b) for a, b in zip(first, last))] = pocket[tuple(
+          slice(a, b) for a, b in zip(first - shift, last - shift))]
+    return result
+
+  def _buccal_vestibule(self, head: HeadInstance, points) -> np.ndarray:
+    """Part of the oral cavity between the cheeks and the dental arches.
+
+    The GNM mouth lining is a wide bag that leaves about a centimetre of air
+    beside the teeth, where real cheeks rest against them.
+
+    Args:
+      head: Posed head.
+      points: Positions in the upright head.
+    """
+    rest = head.upright
+    centre_x = head.resting.points['mid_x'][0]
+    gap = self.params.vestibule_gap_mm * _MM
+    teeth = rest[self.group('teeth')]
+    front = teeth[:, 2].max() - self.params.vestibule_start_mm * _MM
+    side = np.abs(points[:, 0] - centre_x)
+    levels = np.linspace(teeth[:, 2].min() - 1e-3, front + 6e-3, 16)
+    outer = np.array([
+        np.abs(teeth[np.argsort(np.abs(teeth[:, 2] - z))[:60], 0]
+               - centre_x).max() for z in levels])
+    outer = ndimage.gaussian_filter1d(outer, 1.0, mode='nearest')
+    return (points[:, 2] < front) & (
+        side > np.interp(points[:, 2], levels, outer) + gap)
+
   def _isthmus(self, head: HeadInstance, points) -> np.ndarray:
     """Passage between the oral cavity and the pharynx."""
     q = head.resting.points
@@ -818,6 +903,55 @@ class HeadAnatomy:
         [x, chin + 2e-3, z - 3e-3],
         [x, throat[1] - 20e-3, 0.62 * z + 0.05 * nape[2]],
         [x, throat[1] - 0.12, 0.62 * z + 0.05 * nape[2] - 0.01]])
+
+  def pharynx_tube(self, head: HeadInstance) -> tuple[np.ndarray, np.ndarray]:
+    """Closed tube of the pharynx and trachea in its posed position.
+
+    Its topology is the same for every pose. In a turned head the tube blends
+    from the motion of the lower neck to the motion of the skull.
+
+    Args:
+      head: Posed head.
+
+    Returns:
+      Vertices and outward-facing triangles.
+    """
+    p = self.params
+    nodes = self._pharynx_nodes(head.resting.points)
+    segments = 48
+    y = np.linspace(nodes[0, 1], nodes[-1, 1], 90)
+    centre = np.stack([np.interp(-y, -nodes[:, 1], nodes[:, k])
+                       for k in range(3)], axis=1)
+    wide = np.interp(-y, -nodes[:, 1], _MM * np.array(
+        [p.pharynx_half_width_mm] * 3 + [p.trachea_radius_mm] * 2))
+    deep = np.interp(-y, -nodes[:, 1], _MM * np.array(
+        [p.pharynx_half_depth_mm] * 3 + [p.trachea_radius_mm] * 2))
+    # The closure acts between the palate and the larynx.
+    acts = _smoothstep(y, nodes[2, 1] - 0.015, nodes[2, 1]) * (
+        1 - _smoothstep(y, nodes[1, 1] + 0.01, nodes[1, 1] + 0.025))
+    scale = 1 - 0.9 * head.pharynx_closure * acts
+    angle = 2 * np.pi * (np.arange(segments) + 0.5) / segments
+    ring = np.stack([np.cos(angle), np.zeros(segments), np.sin(angle)], axis=1)
+    size = np.stack([wide * scale, np.zeros(len(y)), deep * scale], axis=1)
+    vertices = centre[:, None] + ring[None] * size[:, None]
+    vertices = np.concatenate([vertices.reshape(-1, 3), centre[[0, -1]]])
+    chin = head.resting.points['menton'][1]
+    weight = _smoothstep(vertices[:, 1], chin - 0.05, chin + 0.04)[:, None]
+    vertices = (1 - weight) * head.neck.apply(vertices) + (
+        weight * head.skull.apply(vertices))
+    i = np.arange(segments)
+    j = np.roll(i, -1)
+    rows = np.arange(len(y) - 1)[:, None] * segments
+    a, b = (rows + i).ravel(), (rows + j).ravel()
+    last = (len(y) - 1) * segments
+    top = np.full(segments, len(y) * segments)
+    triangles = np.concatenate([
+        np.stack([a, b, a + segments], 1),
+        np.stack([b, b + segments, a + segments], 1),
+        np.stack([j, i, top], 1), np.stack([last + i, last + j, top + 1], 1)])
+    if surface_closing.signed_volume(vertices, triangles) < 0:
+      triangles = triangles[:, ::-1]
+    return vertices, triangles
 
   def _bone_masks(self, resting: _Resting, points) -> dict[str, np.ndarray]:
     """Skull, brain and the cavities next to them, all fixed to the skull."""
@@ -886,14 +1020,12 @@ class HeadAnatomy:
     arch &= beyond > -2e-3
 
     nodes = self._pharynx_nodes(q)
-    t = np.interp(-y, -nodes[:, 1], np.arange(len(nodes)))
-    centre_z = np.interp(t, np.arange(len(nodes)), nodes[:, 2])
-    wide = np.interp(t, np.arange(len(nodes)), _MM * np.array([
-        p.pharynx_half_width_mm] * 3 + [p.trachea_radius_mm] * 2))
-    deep = np.interp(t, np.arange(len(nodes)), _MM * np.array([
-        p.pharynx_half_depth_mm] * 3 + [p.trachea_radius_mm] * 2))
     top = nodes[0, 1]
-    pharynx = (np.hypot(x / wide, (z - centre_z) / deep) < 1) & (y < top)
+    # The skull is open above the pharynx whether the throat is open or not.
+    centre_z = np.interp(-y, -nodes[:, 1], nodes[:, 2])
+    pharynx = (np.hypot(x / (p.pharynx_half_width_mm * _MM),
+                        (z - centre_z) / (p.pharynx_half_depth_mm * _MM)) < 1
+               ) & (y < top)
 
     nasal_top = eye[1] - 2e-3
     height = np.clip((y - roof - 2e-3) / (nasal_top - roof - 2e-3), 0, 1)
@@ -908,4 +1040,4 @@ class HeadAnatomy:
     if p.include_nasal_air:
       skull &= ~(nasal | sinus)
     return {'skull': skull, 'brain': brain, 'orbit': orbit & (beyond > -4e-3),
-            'pharynx': pharynx, 'nasal': nasal | sinus}
+            'nasal': nasal | sinus}

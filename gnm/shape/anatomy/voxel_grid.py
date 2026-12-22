@@ -18,6 +18,7 @@
 import dataclasses
 
 import numpy as np
+from scipy import ndimage
 from scipy import spatial
 
 # Rays are shifted by irrational-like fractions of a micrometre so that they do
@@ -162,9 +163,48 @@ def nearest(
     points: Query positions.
     limit_m: Points farther than this get an infinite distance and index 0.
   """
-  distance, index = spatial.cKDTree(samples).query(
+  tree = spatial.cKDTree(samples, compact_nodes=False, balanced_tree=False)
+  distance, index = tree.query(
       points, distance_upper_bound=limit_m, workers=QUERY_WORKERS)
   return distance, np.where(np.isfinite(distance), index, 0)
+
+
+def nearest_within(
+    samples: np.ndarray, points: np.ndarray, limit_m: float
+) -> tuple[np.ndarray, np.ndarray]:
+  """Same as `nearest` with a limit, but faster if most points are far away.
+
+  Points are first sorted into cells, and only cells within reach of a sample
+  are searched.
+
+  Args:
+    samples: Positions to search.
+    points: Query positions.
+    limit_m: Points farther than this get an infinite distance and index 0.
+  """
+  distance = np.full(len(points), np.inf)
+  index = np.zeros(len(points), np.int64)
+  if not len(points):
+    return distance, index
+  lower, upper = points.min(axis=0) - limit_m, points.max(axis=0) + limit_m
+  used = np.flatnonzero(((samples >= lower) & (samples <= upper)).all(axis=1))
+  if not len(used):
+    return distance, index
+  cell = limit_m / 3
+  shape = tuple(np.floor((upper - lower) / cell).astype(int) + 1)
+  reach = np.zeros(shape, bool)
+  reach[tuple(np.floor((samples[used] - lower) / cell).astype(int).T)] = True
+  # Two points at most `limit_m` apart lie in cells whose indices differ by less
+  # than 3 + sqrt(3).
+  offset = np.arange(-4, 5)
+  ball = (offset[:, None, None] ** 2 + offset[:, None] ** 2 + offset**2) <= (
+      (3 + 3**0.5) ** 2)
+  reach = ndimage.binary_dilation(reach, ball)
+  near = np.flatnonzero(
+      reach[tuple(np.floor((points - lower) / cell).astype(int).T)])
+  distance[near], found = nearest(samples[used], points[near], limit_m)
+  index[near] = np.where(np.isfinite(distance[near]), used[found], 0)
+  return distance, index
 
 
 def interpolate(
