@@ -277,6 +277,9 @@ def displacement_report(
     the rigid jaw motion.
   """
   delta = (moved.vertices - base.vertices) * 1e3
+  # The corrected tongue keeps the GNM vertices, but not their exact motion.
+  tongue = np.flatnonzero(anatomy.group('tongue'))
+  delta[tongue] = (moved.tongue - base.tongue)[:len(tongue)] * 1e3
   tip = _tongue_tip(anatomy)
   incisors = _incisors(anatomy)
   inner = {

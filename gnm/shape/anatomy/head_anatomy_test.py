@@ -41,6 +41,12 @@ def _anatomy() -> head_anatomy.HeadAnatomy:
 
 
 @functools.cache
+def _plain_anatomy() -> head_anatomy.HeadAnatomy:
+  return head_anatomy.HeadAnatomy(
+      _anatomy().gnm, anatomy_params.AnatomyParams(correct_tongue=False))
+
+
+@functools.cache
 def _neutral(spacing_mm: float) -> head_anatomy.LabelVolume:
   return _anatomy().voxelize(spacing_m=spacing_mm * 1e-3)
 
@@ -86,10 +92,28 @@ class HeadAnatomyTest(parameterized.TestCase):
     self.assertSetEqual(set(np.unique(_neutral(2).labels)), set(Label))
     self.assertEqual(_neutral(2).labels.dtype, np.uint8)
 
-  def test_brain_and_ear_canal_volumes_are_in_the_published_range(self):
+  def test_volumes_are_in_the_published_range(self):
     flags = validation.volume_flags(_neutral(1).volumes_cm3())
-    self.assertTrue(flags['brain']['in_range'])
-    self.assertTrue(flags['ear_canal_air']['in_range'])
+    for name in ('brain', 'ear_canal_air', 'tongue', 'oral_air'):
+      with self.subTest(name):
+        self.assertTrue(flags[name]['in_range'], flags[name])
+
+  def test_uncorrected_tongue_stays_available(self):
+    head = _plain_anatomy().instance()
+    tongue = np.flatnonzero(_plain_anatomy().group('tongue'))
+    np.testing.assert_array_equal(
+        head.tongue[:len(tongue)], head.vertices[tongue])
+    volumes = _plain_anatomy().voxelize(head, 2e-3).volumes_cm3()
+    # Values of the version without a correction.
+    self.assertAllCloseRelative(volumes['tongue'], 28.4, 0.05)
+    self.assertAllCloseRelative(volumes['oral_air'], 51.9, 0.05)
+
+  def test_correction_changes_only_the_mouth(self):
+    before = _plain_anatomy().voxelize(spacing_m=2e-3).labels
+    after = _neutral(2).labels
+    changed = np.stack([before, after])[:, before != after]
+    self.assertTrue(np.isin(changed, (
+        Label.TONGUE, Label.ORAL_AIR, Label.MUSCLE)).all())
 
   def test_volumes_converge(self):
     fine, coarse = _neutral(1).volumes_cm3(), _neutral(2).volumes_cm3()
@@ -121,6 +145,15 @@ class HeadAnatomyTest(parameterized.TestCase):
     report = validation.tongue_attachment(_neutral(2))
     self.assertGreater(report['largest_fraction'], 0.99)
     self.assertGreater(report['root_contact_cm2'], 5)
+
+  @parameterized.parameters(range(1, 7))
+  def test_mouth_volumes_of_sampled_identities(self, seed):
+    identity = np.random.default_rng(seed).normal(
+        size=_anatomy().gnm.identity_dim)
+    volume = _anatomy().voxelize(_anatomy().instance(identity), 2e-3)
+    flags = validation.volume_flags(volume.volumes_cm3())
+    for name in ('tongue', 'oral_air'):
+      self.assertTrue(flags[name]['in_range'], flags[name])
 
   @parameterized.parameters(range(6))
   def test_sampled_identities_and_expressions(self, seed):
@@ -159,6 +192,14 @@ class ControlledPairsTest(parameterized.TestCase):
     self.assertLess(report['outside_fraction'], 0.01)
     self.assertAlmostEqual(report['volume_ratio'], 1, delta=0.05)
 
+  @parameterized.parameters(*controlled_pairs.PAIR_SPECS)
+  def test_tongue_keeps_its_volume(self, name):
+    _, _, volume_a, volume_b = _pair(name)
+    before, after = volume_a.volumes_cm3(), volume_b.volumes_cm3()
+    self.assertLess(abs(after['tongue'] / before['tongue'] - 1), 0.02)
+    if name == 'jaw_open':
+      self.assertGreater(after['oral_air'], before['oral_air'] + 10)
+
   def test_jaw_opening_amount(self):
     base, moved, _, _ = _pair('jaw_open')
     report = controlled_pairs.displacement_report(_anatomy(), base, moved)
@@ -187,6 +228,10 @@ class ControlledPairsTest(parameterized.TestCase):
     vector = controlled_pairs.displacement_report(
         _anatomy(), base, moved)['inner']['tongue_tip']['vector_mm']
     wanted = np.array(controlled_pairs.PAIR_SPECS[name].direction) * 5
+    if name == 'tongue_up':
+      # The tip meets the palate shortly before the full amount.
+      self.assertBetween(vector[1], 4.4, 5.0)
+      vector[1] = wanted[1]
     np.testing.assert_allclose(vector, wanted, atol=0.1)
 
   def test_outer_skin_is_closed_and_shares_its_topology(self):

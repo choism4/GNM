@@ -19,11 +19,14 @@ Voxels cannot show motion much smaller than their spacing. These meshes can,
 because every pose moves the same vertices by continuous amounts.
 
 Three kinds of surfaces are used:
-  * GNM surfaces with caps: outer skin, tongue, teeth with gums, oral cavity and
-    eyes. The outer borders of fat and muscle are the outer skin moved inwards.
+  * GNM surfaces with caps: outer skin, teeth with gums, oral cavity and eyes.
+    The outer borders of fat and muscle are the outer skin moved inwards. The
+    tongue is the one of `tongue_model`, or the GNM tongue with a cap.
   * An analytic tube: the pharynx and trachea.
   * Bones and cavities extracted once from the resting labels of an identity.
-    They then move rigidly with the skull or the mandible.
+    They then move rigidly with the skull or the mandible. So do `mouth_floor`
+    and `cheek_lining`, the tissue that fills the oral cavity beside the tongue.
+    It lies above oral air and below the tongue in the label priority.
 
 Each mesh is the outer border of its tissue. Where meshes nest or overlap, the
 label priority of `head_anatomy` decides, as it does for voxels.
@@ -46,7 +49,7 @@ _TETRAHEDRA = np.array([
     [0, 1, 3, 7], [0, 3, 2, 7], [0, 2, 6, 7],
     [0, 6, 4, 7], [0, 4, 5, 7], [0, 5, 1, 7]])
 _CUBE = np.array([[i >> 2 & 1, i >> 1 & 1, i & 1] for i in range(8)])
-_GNM_SURFACES = ('tongue', 'upper_teeth', 'lower_teeth', 'mouth_cavity', 'eyes')
+_GNM_SURFACES = ('upper_teeth', 'lower_teeth', 'mouth_cavity', 'eyes')
 _SKULL_LABELS = ('skull', 'brain', 'nasal_air', 'ear_canal_air')
 _EXTRACTION_SPACING_M = 2e-3
 
@@ -166,6 +169,13 @@ class TissueMeshes:
       mask = np.pad(mask[box], 3).astype(np.float32)
       origin = volume.grid.origin_m + (first - 3) * _EXTRACTION_SPACING_M
       self._bones[name] = _smooth_surface(mask, origin, _EXTRACTION_SPACING_M)
+    mouth = rest.resting.mouth
+    if mouth is not None:
+      origin = mouth.grid.origin_m - mouth.grid.spacing_m
+      for name, field in (('mouth_floor', mouth.floor),
+                          ('cheek_lining', mouth.cheek)):
+        self._bones[name] = extract_surface(
+            np.pad(field, 1), 0.5, origin, mouth.grid.spacing_m)
 
   def _inner_offsets(self, rest) -> dict[str, np.ndarray]:
     """Depth of the fat and muscle borders below each GNM vertex.
@@ -205,7 +215,7 @@ class TissueMeshes:
   @property
   def names(self) -> tuple[str, ...]:
     """Names of the meshes in the order of `pose`."""
-    return ('skin', 'fat', 'muscle', *_GNM_SURFACES, 'pharyngeal_air',
+    return ('skin', 'fat', 'muscle', 'tongue', *_GNM_SURFACES, 'pharyngeal_air',
             *self._bones)
 
   def save_sequence(
@@ -251,6 +261,7 @@ class TissueMeshes:
     for name, offset in self._offsets.items():
       moved = head.vertices - offset[:, None] * normals
       result[name] = (skin.select(surface.vertices(moved)), skin.triangles)
+    result['tongue'] = (head.tongue, anatomy.tongue_triangles)
     for name in _GNM_SURFACES:
       surface = anatomy.surfaces[name]
       used, triangles = np.unique(surface.triangles, return_inverse=True)
@@ -258,6 +269,7 @@ class TissueMeshes:
                       triangles.reshape(-1, 3))
     result['pharyngeal_air'] = anatomy.pharynx_tube(head)
     for name, (vertices, triangles) in self._bones.items():
-      motion = head.mandible if name == 'mandible' else head.skull
+      lower = name in ('mandible', 'mouth_floor')
+      motion = head.mandible if lower else head.skull
       result[name] = (motion.apply(vertices), triangles)
     return result

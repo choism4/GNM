@@ -68,15 +68,29 @@ class PoseSequencesTest(parameterized.TestCase):
   def test_small_motions_scale_with_the_amplitude(self, name):
     rest = _meshes().pose(_anatomy().instance())
     moved = []
-    for amount in (0.1, 1.0):
+    # The tongue is linear until it comes near the palate.
+    is_tongue = name.startswith('tongue')
+    for amount in (0.01, 0.1) if is_tongue else (0.1, 1.0):
       expression = controlled_pairs.motion_expression(
           _anatomy(), name, amount)
       pose = _meshes().pose(_anatomy().instance(None, expression))
-      part = 'tongue' if name.startswith('tongue') else 'skin'
+      part = 'tongue' if is_tongue else 'skin'
       moved.append(pose[part][0] - rest[part][0])
-    self.assertGreater(np.abs(moved[0]).max(), 0.3e-4)
+    self.assertGreater(
+        np.abs(moved[0]).max(), 0.3e-5 if is_tongue else 0.3e-4)
     # Single precision of the model limits this to about 0.1 micrometre.
     np.testing.assert_allclose(10 * moved[0], moved[1], atol=1e-6)
+
+  def test_tongue_mesh_keeps_its_volume(self):
+    _, swallow = pose_sequences.swallow_curves(steps=5)
+    heads = pose_sequences.pose_sequence(_anatomy(), swallow)
+    heads += pose_sequences.pose_sequence(
+        _anatomy(), {'jaw_open': [10.0, 20.0], 'tongue_up': [0.0, 5.0],
+                     'head_yaw': [0.0, 25.0]})
+    volumes = [surface_closing.signed_volume(h.tongue,
+                                             _anatomy().tongue_triangles)
+               for h in heads]
+    np.testing.assert_allclose(volumes, volumes[0], rtol=1e-3)
 
   def test_all_meshes_are_closed_in_every_pose(self):
     _, swallow = pose_sequences.swallow_curves(steps=3)

@@ -102,6 +102,27 @@ class AnatomyParams:
     orbit_depth_mm: Depth of the orbit behind the eye centre. ASSUMPTION.
     maxillary_sinus_half_mm: Half axes (x, y, z) of each sinus. ASSUMPTION.
     nasal_half_width_mm: Nasal cavity half width at its floor. ASSUMPTION.
+    correct_tongue: Whether to raise and widen the resting tongue and to give it
+      a root; see `tongue_model`. If False, the GNM tongue is used as it is,
+      which leaves far too much air in the closed mouth.
+    tongue_palate_gap_mm: Air between resting tongue and palate. ASSUMPTION.
+    tongue_tip_gap_mm: The same above the tip of the tongue. ASSUMPTION.
+    tongue_contact_gap_mm: Least distance to the palate in any pose. ASSUMPTION.
+    tongue_widen_mm: Widening of the tongue body to each side. ASSUMPTION.
+    tongue_film_mm: Extra height above the gap to the palate that stays air.
+      Higher space beside the raised middle belongs to the gums. ASSUMPTION.
+    cheek_contact_start_mm: Distance behind the front teeth from which the
+      cheeks rest against the dental arch in a closed mouth. ASSUMPTION.
+    tongue_tip_widen_mm: The same near the tip. ASSUMPTION.
+    tongue_tip_forward_mm: Shift of the tip towards the front teeth. ASSUMPTION.
+    root_end_height_mm: Height of the lower end of the tongue root, near the
+      hyoid bone, above the skin under the chin. ASSUMPTION.
+    root_end_half_width_mm: Lateral half axis of the lower end. ASSUMPTION.
+    root_end_half_depth_mm: Front-back half axis of the lower end. ASSUMPTION.
+    root_waist: Width of the root below the tongue relative to the tongue base.
+      ASSUMPTION.
+    root_jaw_follow: Share of the jaw motion that the lower end of the root
+      follows. ASSUMPTION.
     include_nasal_air: Whether to carve the nasal cavity and sinuses.
   """
 
@@ -137,6 +158,20 @@ class AnatomyParams:
   orbit_depth_mm: float = 38.0
   maxillary_sinus_half_mm: tuple[float, float, float] = (12.0, 13.0, 16.0)
   nasal_half_width_mm: float = 9.0
+  correct_tongue: bool = True
+  tongue_palate_gap_mm: float = 2.0
+  tongue_tip_gap_mm: float = 4.0
+  tongue_contact_gap_mm: float = 0.2
+  tongue_widen_mm: float = 2.0
+  tongue_film_mm: float = 0.5
+  cheek_contact_start_mm: float = 3.0
+  tongue_tip_widen_mm: float = 4.0
+  tongue_tip_forward_mm: float = 2.0
+  root_end_height_mm: float = 14.0
+  root_end_half_width_mm: float = 9.0
+  root_end_half_depth_mm: float = 9.0
+  root_waist: float = 0.4
+  root_jaw_follow: float = 0.5
   include_nasal_air: bool = True
 
 

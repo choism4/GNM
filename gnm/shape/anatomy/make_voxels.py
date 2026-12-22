@@ -46,6 +46,17 @@ _PARAMETERS = flags.DEFINE_string(
     'Optional .npz with `identity` and/or `expression` parameters.')
 _SEED = flags.DEFINE_integer(
     'identity_seed', None, 'Sample a random identity with this seed.')
+_CORRECT_TONGUE = flags.DEFINE_bool(
+    'correct_tongue', True,
+    'Raise the resting tongue to the palate and give it a root. Without it the '
+    'closed mouth holds far too much air.')
+
+
+def load_anatomy() -> head_anatomy.HeadAnatomy:
+  """Head anatomy selected by the command line flags."""
+  return head_anatomy.HeadAnatomy(
+      load_model(_MODEL_PATH.value),
+      anatomy_params.AnatomyParams(correct_tongue=_CORRECT_TONGUE.value))
 
 
 def load_model(path: str | None) -> gnm_numpy.GNM:
@@ -84,7 +95,7 @@ def save_volume(path: str, volume: head_anatomy.LabelVolume) -> None:
 def _main(argv: Sequence[str]) -> None:
   if len(argv) > 1:
     raise app.UsageError('Too many command-line arguments.')
-  anatomy = head_anatomy.HeadAnatomy(load_model(_MODEL_PATH.value))
+  anatomy = load_anatomy()
   identity = expression = None
   if _PARAMETERS.value:
     with np.load(_PARAMETERS.value) as data:

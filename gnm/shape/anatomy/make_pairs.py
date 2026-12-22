@@ -87,8 +87,7 @@ def _main(argv: Sequence[str]) -> None:
     raise app.UsageError(f'Unknown pairs: {sorted(unknown)}')
   folder = _OUTPUT_DIR.value
   os.makedirs(folder, exist_ok=True)
-  anatomy = head_anatomy.HeadAnatomy(
-      make_voxels.load_model(flags.FLAGS.model_path))
+  anatomy = make_voxels.load_anatomy()
   base = anatomy.instance()
   # The grid covers every known pair, so that separate runs share it.
   heads = {
@@ -97,9 +96,10 @@ def _main(argv: Sequence[str]) -> None:
       for name, spec in controlled_pairs.PAIR_SPECS.items()}
   grid = anatomy.default_grid(
       base, *heads.values(), spacing_m=flags.FLAGS.spacing_mm * 1e-3)
+  neutral = None
   if _VOXELS.value:
-    make_voxels.save_volume(
-        os.path.join(folder, 'neutral.npz'), anatomy.voxelize(base, grid=grid))
+    neutral = anatomy.voxelize(base, grid=grid)
+    make_voxels.save_volume(os.path.join(folder, 'neutral.npz'), neutral)
   skin = controlled_pairs.outer_skin(anatomy)
   meshes = tissue_meshes.TissueMeshes(anatomy)
   for name in _PAIRS.value:
@@ -108,13 +108,14 @@ def _main(argv: Sequence[str]) -> None:
     meshes.save_sequence(
         os.path.join(folder, f'{name}_meshes.npz'), [base, head], [0.0, 1.0])
     report = controlled_pairs.displacement_report(anatomy, base, head)
+    if neutral is not None:
+      volume = anatomy.voxelize(head, grid=grid)
+      make_voxels.save_volume(os.path.join(folder, f'{name}.npz'), volume)
+      report['volumes_cm3'] = {
+          'neutral': neutral.volumes_cm3(), 'moved': volume.volumes_cm3()}
     with open(os.path.join(folder, f'{name}_report.json'), 'w',
               encoding='utf-8') as file:
       json.dump(report, file, indent=2)
-    if _VOXELS.value:
-      make_voxels.save_volume(
-          os.path.join(folder, f'{name}.npz'),
-          anatomy.voxelize(head, grid=grid))
     logging.info('Wrote pair %s', name)
 
 

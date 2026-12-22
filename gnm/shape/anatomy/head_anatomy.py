@@ -28,6 +28,7 @@ from typing import Any
 from gnm.shape import gnm_numpy
 from gnm.shape.anatomy import anatomy_params
 from gnm.shape.anatomy import surface_closing
+from gnm.shape.anatomy import tongue_model
 from gnm.shape.anatomy import voxel_grid
 import numpy as np
 from scipy import ndimage
@@ -165,6 +166,24 @@ class _Mandible:
 
 
 @dataclasses.dataclass(frozen=True)
+class _Mouth:
+  """Corrected resting mouth of one identity.
+
+  Attributes:
+    tongue: Corrected tongue.
+    grid: Lattice of the tissue fields.
+    floor: Tissue beside and below the tongue that moves with the lower jaw,
+      from 0 to 1.
+    cheek: Tissue beside the tongue that stays with the upper jaw, from 0 to 1.
+  """
+
+  tongue: tongue_model.RestingTongue
+  grid: voxel_grid.VoxelGrid
+  floor: np.ndarray
+  cheek: np.ndarray
+
+
+@dataclasses.dataclass(frozen=True)
 class _Resting:
   """Everything that depends on the identity but not on the expression.
 
@@ -176,6 +195,7 @@ class _Resting:
     vault: Local skull vault thickness.
     points: Named anatomical positions.
     mandible: Mandible plates.
+    mouth: Corrected mouth, or None if the GNM tongue is used as it is.
   """
 
   vertices: np.ndarray
@@ -185,6 +205,7 @@ class _Resting:
   vault: np.ndarray
   points: Mapping[str, np.ndarray]
   mandible: _Mandible
+  mouth: _Mouth | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -200,6 +221,8 @@ class HeadInstance:
     skull: Motion of the skull caused by the joint rotations.
     neck: Motion of the lower neck caused by the joint rotations.
     pharynx_closure: How far the throat is narrowed, from 0 (open) to 1.
+    tongue: Vertices of the closed tongue; see `HeadAnatomy.tongue_triangles`.
+      None leaves the tongue out.
     identity: Identity parameters.
     expression: Expression parameters.
     joint_rotations: Axis-angle joint rotations [J, 3] in radians.
@@ -213,6 +236,7 @@ class HeadInstance:
   skull: RigidTransform
   neck: RigidTransform
   pharynx_closure: float
+  tongue: np.ndarray | None
   identity: np.ndarray
   expression: np.ndarray
   joint_rotations: np.ndarray
@@ -253,6 +277,14 @@ class HeadAnatomy:
         str(name).startswith('tongue') for name in gnm.expression_names])
     self._build_surfaces()
     self._build_vertex_maps()
+    tongue = self._faces(self.group('tongue'))
+    self._tongue_topology = tongue_model.TongueTopology.create(tongue)
+    if self.params.correct_tongue:
+      self.tongue_triangles = self._tongue_topology.triangles
+    else:
+      self.tongue_triangles = np.unique(
+          self.surfaces['tongue'].triangles, return_inverse=True)[1].reshape(
+              -1, 3)
 
   def group(self, name: str) -> np.ndarray:
     """Boolean vertex mask of a GNM vertex group."""
@@ -368,7 +400,11 @@ class HeadAnatomy:
   @functools.lru_cache(maxsize=4)
   def _resting_from_bytes(self, identity: bytes) -> _Resting:
     parameters = np.frombuffer(identity, np.float64)
-    return self._build_resting(self._pose(parameters, None))
+    resting = self._build_resting(self._pose(parameters, None))
+    if self.params.correct_tongue:
+      resting = dataclasses.replace(
+          resting, mouth=self._build_mouth(resting, parameters))
+    return resting
 
   def _pose(self, identity, expression, rotations=None) -> np.ndarray:
     gnm = self.gnm
@@ -556,9 +592,125 @@ class HeadAnatomy:
     # rules out differences from rounding.
     tongue = self.group('tongue')
     vertices[~tongue] = still_vertices[~tongue]
+    index = self._tongue_topology.gnm_index
+    if resting.mouth is None:
+      closed = self._raw_tongue(vertices)
+    else:
+      closed = skull.apply(resting.mouth.tongue.pose(
+          skull.apply_inverse(vertices[index]), jaw))
     return HeadInstance(
         vertices, still_vertices, upright, resting, jaw, skull, neck,
-        float(pharynx_closure), identity, expression, joint_rotations)
+        float(pharynx_closure), closed, identity, expression, joint_rotations)
+
+  def _raw_tongue(self, vertices) -> np.ndarray:
+    """GNM tongue with a flat cap."""
+    return np.concatenate([
+        vertices[self._tongue_topology.gnm_index],
+        vertices[self.tongue_loop].mean(axis=0, keepdims=True)])
+
+  def _build_mouth(self, resting: _Resting, identity) -> _Mouth:
+    """Corrects the tongue and finds the tissue that fills the space around it.
+
+    Args:
+      resting: Resting anatomy without a corrected mouth.
+      identity: Identity parameters.
+    """
+    rest, q = resting.vertices, resting.points
+    still = RigidTransform(np.eye(3), np.zeros(3))
+    head = HeadInstance(
+        rest, rest, rest, resting, still, still, still, 0.0, None, identity,
+        np.zeros(self.gnm.expression_dim), np.zeros((self.gnm.num_joints, 3)))
+    sock = rest[self.group('mouth_sock')]
+    low = np.minimum(sock.min(axis=0), q['tongue_low']) - 4e-3
+    low[1] -= 0.02  # Room for the cheeks beside a lowered jaw.
+    high = np.maximum(sock.max(axis=0), q['tongue_high']) + 4e-3
+    grid = voxel_grid.VoxelGrid.covering(low, high, 1e-3)
+    samples = self._skin_samples(head)
+    air = self._label_block(head, grid, samples) == Label.ORAL_AIR
+
+    teeth = rest[self.group('teeth')]
+    index = self._tongue_topology.gnm_index
+    palate = tongue_model.palate_height(
+        air, grid, q['tongue_high'][1] - 5e-3, teeth[:, 2].max() - 4e-3)
+    end = np.array([
+        q['mid_x'][0],
+        q['menton'][1] + self.params.root_end_height_mm * _MM,
+        q['tongue_low'][2] + 16e-3])
+    tongue = tongue_model.fit(
+        rest[index], self.template[index], self._tongue_topology, palate, end,
+        still, self.params)
+
+    head = dataclasses.replace(head, tongue=tongue.vertices)
+    labels = self._label_block(head, grid, samples)
+    points = grid.points(np.arange(labels.size))
+    is_tongue = labels == Label.TONGUE
+    # Air stays in a film above the tongue, around its tip, in a thin layer on
+    # the teeth and in front of the dental arch.
+    body = tongue.vertices[:len(index)]
+    top = is_tongue.shape[1] - 1 - is_tongue[:, ::-1].argmax(axis=1)
+    top = np.where(is_tongue.any(axis=1), grid.origin_m[1] + top * 1e-3, -1.0)
+    top[top < rest[self.tongue_loop, 1].max() + 5e-3] = -1.0
+    above = points[:, 1] - np.broadcast_to(
+        top[:, None], grid.shape).reshape(-1)
+    film = (above > 0) & (above < tongue.rest_gap(points[:, 2])
+                          + self.params.tongue_film_mm * _MM)
+    tip = body[body[:, 2] > body[:, 2].max() - 15e-3]
+    distance, _ = voxel_grid.nearest_within(
+        tip, points, _MM * (self.params.tongue_palate_gap_mm
+                            + self.params.tongue_film_mm))
+    lowest = tip[:, 1].min() + 6e-3
+    near_tip = np.isfinite(distance) & (points[:, 1] > lowest)
+    centre = np.array([q['mid_x'][0], teeth[:, 2].min() + 0.012])
+    arm = points[:, [0, 2]] - centre
+    tooth_arm = teeth[:, [0, 2]] - centre
+    angle = np.arctan2(tooth_arm[:, 0], tooth_arm[:, 1])
+    order = np.argsort(angle)
+    radius = ndimage.uniform_filter1d(
+        np.linalg.norm(tooth_arm, axis=1)[order], 61, mode='nearest')
+    inside_arch = np.linalg.norm(arm, axis=1) < np.interp(
+        np.arctan2(arm[:, 0], arm[:, 1]), angle[order], radius)
+    to_teeth, _ = voxel_grid.nearest_within(
+        teeth, points, self.params.vestibule_gap_mm * _MM)
+    cheek = (points[:, 2] < teeth[:, 2].max()
+             - self.params.cheek_contact_start_mm * _MM) & np.isinf(to_teeth)
+    fill = (labels == Label.ORAL_AIR) & np.where(
+        inside_arch, ~near_tip & ~film, cheek).reshape(grid.shape)
+    bite = (rest[self.group('teeth') & self.group('upper_teeth_and_gums'),
+                 1].min()
+            + rest[self.group('teeth') & self.group('lower_teeth_and_gums'),
+                   1].max()) / 2
+    # Small enclosed remains are tissue, too.
+    remains = (labels == Label.ORAL_AIR) & ~fill
+    parts, count = ndimage.label(remains)
+    size = np.bincount(parts.reshape(-1), minlength=count + 1)
+    fill |= remains & (size[parts] < 100)
+    # Both fields reach one voxel into their neighbours, so no gap is left.
+    fill = ndimage.binary_dilation(fill, np.ones((3, 3, 3))) & ~(
+        remains & ~fill)
+    height = points[:, 1].reshape(grid.shape)
+    # Beside the teeth the cheeks stretch down when the jaw opens.
+    outside_arch = ~inside_arch.reshape(grid.shape)
+    beside = (fill & outside_arch).any(axis=1, keepdims=True) & outside_arch
+    beside &= ~remains & (height < bite)
+    return _Mouth(tongue, grid, (fill & (height < bite + 1e-3)).astype(
+        np.float32), ((fill & (height > bite - 1e-3)) | beside
+                                ).astype(np.float32))
+
+  def _in_mouth_tissue(self, head, local, which) -> np.ndarray:
+    """Whether positions in the upright head are in `floor` or `cheek`."""
+    mouth = head.resting.mouth
+    if mouth is None:
+      return np.zeros(len(local), bool)
+    if which == 'floor':
+      local = head.jaw.apply_inverse(local)
+    grid = mouth.grid
+    inside = ((local > grid.origin_m) & (
+        local < grid.origin_m + (np.array(grid.shape) - 1) * grid.spacing_m)
+              ).all(axis=1)
+    result = np.zeros(len(local), bool)
+    result[inside] = voxel_grid.interpolate(
+        getattr(mouth, which), grid, local[inside]) > 0.5
+    return result
 
   def default_grid(
       self, *instances: HeadInstance, spacing_m: float = 1e-3
@@ -634,7 +786,8 @@ class HeadAnatomy:
     """Soft tissue that a moving tongue may enter or leave.
 
     It surrounds the back and base of the resting tongue, so it does not depend
-    on the tongue components.
+    on the tongue components. With a corrected tongue it also holds the root and
+    the floor of the mouth beside the tongue.
 
     Args:
       head: Posed head.
@@ -655,7 +808,17 @@ class HeadAnatomy:
              & (points[:, 1] < loop[:, 1].max() + 1e-3)
              & (points[:, 0] > lower[0]) & (points[:, 0] < upper[0])
              & (points[:, 2] > front) & (points[:, 2] < loop[:, 2].max()))
-    return behind | under
+    zone = behind | under
+    if head.resting.mouth is not None:
+      deep = lower.copy()
+      deep[1] = min(head.resting.mouth.tongue.root_centre[1],
+                    head.jaw.apply(head.resting.mouth.tongue.root_centre)[1])
+      deep[1] -= 4e-3
+      zone |= ((points > deep) & (points < [
+          upper[0], loop[:, 1].max() + 1e-3, loop[:, 2].max()])).all(axis=1)
+      zone |= self._in_mouth_tissue(head, points, 'floor')
+      zone |= self._in_mouth_tissue(head, points, 'cheek')
+    return zone
 
   def _column(self, loop, y_m, overlap_m=0.0):
     """Closed column between a boundary loop and a horizontal plane.
@@ -714,7 +877,11 @@ class HeadAnatomy:
     upper_winding = self._winding('upper_teeth', rest, grid)
     lower_winding = self._winding('lower_teeth', rest, grid)
     upper, lower = upper_winding > 0, lower_winding > 0
-    tongue = self._winding('tongue', head.vertices, grid) > 0
+    if head.tongue is None:
+      tongue = np.zeros(grid.shape, bool)
+    else:
+      tongue = voxel_grid.winding_number(
+          head.tongue, self.tongue_triangles, grid) > 0
     eyes = self._winding('eyes', rest, grid) > 0
     index = np.flatnonzero(
         outline | sockets | mouth | upper | lower | tongue | eyes)
@@ -760,8 +927,16 @@ class HeadAnatomy:
 
     root = column(self.tongue_loop, sock_y.min() - 2e-3, 1e-3) > 0
     result[pick(root) & oral] = Label.MUSCLE
+    space = oral | in_isthmus
+    floor = space & self._in_mouth_tissue(head, local, 'floor')
+    cheek = space & self._in_mouth_tissue(head, local, 'cheek')
+    result[floor | cheek] = Label.MUSCLE
     outside = ~tissue & ~pick(sockets)
-    result[pick(tongue) & (oral | in_isthmus | zone | outside)] = Label.TONGUE
+    # The root lies in muscle and does not replace fat or skin.
+    if head.resting.mouth is not None:
+      zone &= ~is_fat | space
+    in_tongue = pick(tongue) & (space | zone | outside)
+    result[in_tongue] = Label.TONGUE
 
     # Tissue between the gums and the lining of the oral cavity. Adding the
     # winding numbers closes each gum surface with a cup instead of a flat cap.
@@ -788,6 +963,10 @@ class HeadAnatomy:
         ('lower_teeth_and_gums', lower, Label.MANDIBLE)):
       self._label_teeth(name, rest, points, pick(mask), is_skin, bone_label,
                         result)
+    if head.resting.mouth is not None:
+      # The lining of the mouth floor does not cut through the root.
+      base = local[:, 1] < upright[self.tongue_loop, 1].max() + 1e-3
+      result[in_tongue & base & (result == Label.MUSCLE)] = Label.TONGUE
     for side in ('left', 'right'):
       canal, _ = _polyline_distance(
           local, head.resting.points[f'{side}_canal'])

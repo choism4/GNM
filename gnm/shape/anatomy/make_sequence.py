@@ -34,7 +34,6 @@ import os
 from absl import app
 from absl import flags
 from absl import logging
-from gnm.shape.anatomy import head_anatomy
 from gnm.shape.anatomy import make_voxels
 from gnm.shape.anatomy import pose_sequences
 from gnm.shape.anatomy import tissue_meshes
@@ -68,8 +67,7 @@ def _main(argv: Sequence[str]) -> None:
     times, curves = pose_sequences.head_turn_curves(_STEPS.value)
   folder = _FOLDER.value
   os.makedirs(folder, exist_ok=True)
-  anatomy = head_anatomy.HeadAnatomy(
-      make_voxels.load_model(flags.FLAGS.model_path))
+  anatomy = make_voxels.load_anatomy()
   heads = pose_sequences.pose_sequence(anatomy, curves)
   meshes = tissue_meshes.TissueMeshes(anatomy)
   meshes.save_sequence(os.path.join(folder, 'meshes.npz'), heads, times)
