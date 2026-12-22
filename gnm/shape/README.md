@@ -35,6 +35,7 @@ mapping, limitations, and citations, see the dedicated model guides:
 
 ```text
 gnm/shape/
+├── anatomy/                # Approximate internal anatomy and voxelization (Head)
 ├── conversion/             # PCA <-> OpenXR expression conversion utilities
 ├── data/                   # GNM model assets and versions
 │   ├── landmarks/          # Sparse landmark definitions (.txt)
@@ -65,6 +66,7 @@ gnm/shape/
 ├── gnm_xnp.py              # Generic etils.enp-backed GNM implementation
 ├── semantic_sampler.py     # Semantic parameter sampling (identities/expressions)
 ├── README.md               # GNM Shape overview, installation, and getting started
+├── README_ANATOMY.md       # Internal anatomy add-on for GNM Head
 ├── README_BODY.md          # GNM Body model guide and specification
 └── README_HEAD.md          # GNM Head model guide, demos, and specification
 ```

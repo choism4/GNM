@@ -34,6 +34,7 @@ instructions.
     *   `IdentitySampler`: Generate identities based on attributes like gender and ethnicity.
 *   **UDIM Texture Layout:** Texture coordinates in the standard UDIM layout, with each region of the mesh in its own tile.
 *   **Multi-Framework Support:** Native backend support for **NumPy**, **JAX**, **PyTorch**, and **TensorFlow**.
+*   **Internal Anatomy (optional):** Approximate labelled tissue volumes, voxel grids and meshes. See [README_ANATOMY.md](README_ANATOMY.md).
 *   **Permissive License:** Apache 2.0.
 
 ## Demo
